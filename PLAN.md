@@ -32,7 +32,7 @@ All work happens on `master`, one commit per step.
 - [x] GTK viewer: compatibility, problems, comparison, editing, library window
 - [x] Desktop integration: launcher, MIME type, thumbnailer
 - [x] Automated tests, including damaged and hostile packages
-- [ ] Remove the Python version, update the readme
+- [x] Remove the Python version, update the readme
 
 ## Bugs of the Python version that must not come back
 
