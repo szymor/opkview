@@ -2,7 +2,6 @@
 
 #include <string.h>
 
-#define MAX_TEXT (1024 * 1024)
 #define MAX_IMAGE (32 * 1024 * 1024)
 
 enum { COL_ICON, COL_NAME, COL_SIZE, COL_NODE, N_COLS };
@@ -138,7 +137,7 @@ static void fill_tree(GtkTreeStore *s, GtkTreeIter *parent, OpkNode *dir)
 static void show_image(GtkWidget *image, GdkPixbuf *p, int target)
 {
 	/* enlarge small pixel art by a whole factor, without blurring it */
-	int f = target / MAX(1, MAX(gdk_pixbuf_get_width(p), gdk_pixbuf_get_height(p)));
+	int f = preview_zoom(gdk_pixbuf_get_width(p), gdk_pixbuf_get_height(p), target);
 	if (f > 1) {
 		g_autoptr(GdkPixbuf) big = gdk_pixbuf_scale_simple(p, gdk_pixbuf_get_width(p) * f,
 			gdk_pixbuf_get_height(p) * f, GDK_INTERP_NEAREST);
@@ -153,11 +152,8 @@ static void show_compat(Viewer *v)
 	int i = gtk_combo_box_get_active(GTK_COMBO_BOX(v->device));
 	if (!v->info || i < 0)
 		return;
-	g_autoptr(GPtrArray) issues = device_check(v->devices->pdata[i], v->info);
-	g_autoptr(GString) s = g_string_new(device_verdict(issues));
-	g_string_append(s, "\n\n");
-	issues_text(issues, s);
-	set_text(v->compat, s->str);
+	g_autofree char *text = compat_text(v->devices->pdata[i], v->info);
+	set_text(v->compat, text);
 }
 
 static void show_info(Viewer *v, OpkInfo *info)
@@ -200,11 +196,10 @@ static void show_info(Viewer *v, OpkInfo *info)
 	report_text(info, s);
 	set_text(v->overview, s->str);
 
-	g_autoptr(GPtrArray) issues = opk_check(info);
-	g_string_truncate(s, 0);
-	issues_text(issues, s);
-	set_text(v->problems, issues->len ? s->str : "No problems found.");
-	g_autofree char *tab = issues->len ? g_strdup_printf("Problems (%u)", issues->len) : g_strdup("Problems");
+	guint count;
+	g_autofree char *problems = problems_text(info, &count);
+	set_text(v->problems, problems);
+	g_autofree char *tab = count ? g_strdup_printf("Problems (%u)", count) : g_strdup("Problems");
 	gtk_notebook_set_tab_label_text(GTK_NOTEBOOK(v->notebook), gtk_widget_get_parent(v->problems), tab);
 
 	guint i = 0;
@@ -231,69 +226,21 @@ static OpkNode *selected(Viewer *v)
 	return n;
 }
 
-static void preview_file(Viewer *v, OpkNode *n, GString *s)
-{
-	OpkBinary *b = opk_binary_load(v->info->opk, n);
-	g_autoptr(GError) err = NULL;
-	g_autoptr(GBytes) data = NULL;
-	if (b->kind == KIND_IMAGE && n->size <= MAX_IMAGE) {
-		data = opk_read(v->info->opk, n, MAX_IMAGE, &err);
-		g_autoptr(GdkPixbuf) p = data ? load_pixbuf(data, 0) : NULL;
-		if (p) {
-			show_image(v->image, p, 256);
-			gtk_stack_set_visible_child_name(GTK_STACK(v->preview), "image");
-			opk_binary_free(b);
-			return;
-		}
-	} else if (b->kind == KIND_TEXT || b->kind == KIND_SCRIPT) {
-		data = opk_read(v->info->opk, n, MAX_TEXT, &err);
-		if (data) {
-			gsize len;
-			const void *p = g_bytes_get_data(data, &len);
-			g_autofree char *text = text_to_utf8(p ? p : "", len);
-			g_string_append(s, len ? text : "The file is empty.");
-			if (n->size > MAX_TEXT)
-				g_string_append(s, "\n\n[Only the beginning is shown.]");
-		}
-	}
-	if (err) {
-		g_string_append(s, err->message);
-	} else if (!s->len) {
-		g_autofree char *path = node_display_path(n);
-		g_autofree char *size = size_text(n->size);
-		g_string_append_printf(s, "%s\n%s, %s\n", path, b->desc, size);
-		if (b->elf && b->elf->needed->len) {
-			g_string_append(s, "\nLibraries:\n");
-			for (guint i = 0; i < b->elf->needed->len; i++)
-				g_string_append_printf(s, "  %s\n", (char *)b->elf->needed->pdata[i]);
-		}
-	}
-	opk_binary_free(b);
-}
-
 static void selection_changed(GtkTreeSelection *sel, Viewer *v)
 {
 	if (v->loading || v->closed)
 		return;
-	OpkNode *n = selected(v), *real = n;
+	OpkNode *n = selected(v);
 	update_actions(v);
 	if (!n)
 		return;
-	g_autoptr(GString) s = g_string_new(NULL);
-	gtk_stack_set_visible_child_name(GTK_STACK(v->preview), "text");
-	if (n->target) {
-		g_autofree char *path = opk_node_path(n);
-		real = opk_lookup(v->info->opk, path);
-	}
-	if (!real) {
-		g_autofree char *t = g_filename_display_name(n->target);
-		g_string_printf(s, "Link to %s, which is not in the package.", t);
-	} else if (real->children) {
-		g_string_printf(s, "Folder with %u items.", real->children->len);
-	} else {
-		preview_file(v, real, s);
-	}
-	set_text(v->text, s->str);
+	Preview *p = preview_load(v->info, n);
+	g_autoptr(GdkPixbuf) pix = p->image ? load_pixbuf(p->image, 0) : NULL;
+	if (pix)
+		show_image(v->image, pix, 256);
+	set_text(v->text, p->text);
+	gtk_stack_set_visible_child_name(GTK_STACK(v->preview), pix ? "image" : "text");
+	preview_free(p);
 	gtk_notebook_set_current_page(GTK_NOTEBOOK(v->notebook), PAGE_PREVIEW);
 }
 
@@ -348,12 +295,7 @@ static void extract_node_to(Viewer *v, OpkNode *n)
 		"_Extract", NULL, FALSE);
 	if (!dest || !v->info)
 		return;
-	guint exist = 0, total = n->parent ? 1 : n->children->len;
-	for (guint i = 0; i < total; i++) {
-		OpkNode *c = n->parent ? n : n->children->pdata[i];
-		g_autofree char *path = g_build_filename(dest, c->name, NULL);
-		exist += g_file_test(path, G_FILE_TEST_EXISTS) || g_file_test(path, G_FILE_TEST_IS_SYMLINK);
-	}
+	gboolean exist = extract_would_replace(n, dest);
 	if (exist && !ask(w, "Replace existing files?",
 			"The folder already has files with the same names.", "_Replace"))
 		return;

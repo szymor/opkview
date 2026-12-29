@@ -65,7 +65,7 @@ file tree. Links are extracted as copies, because creating links needs special r
 ## Steps
 
 - [x] Own squashfs writer, used on Linux as well
-- [ ] Previews and editing rules moved into the core
+- [x] Previews and editing rules moved into the core
 - [ ] `glite` and the platform layer
 - [ ] `opktool.exe`, passing the tests
 - [ ] Win32 viewer: file tree, previews, compatibility, problems, extraction, drag and drop

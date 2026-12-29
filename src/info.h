@@ -117,7 +117,6 @@ typedef struct {
 	guint64 size;
 	GBytes *icon;         /* image file, or NULL */
 	char *error;          /* set when the package cannot be read */
-	char *hash;           /* only when another file has the same size */
 	int same_file;        /* number of a group of identical files, or 0 */
 	int same_app;         /* number of a group with equal title and platform, or 0 */
 } LibraryItem;
@@ -126,3 +125,43 @@ typedef struct {
 GPtrArray *library_scan(const char *dir, GCancellable *cancel, GError **error);
 void library_item_free(LibraryItem *i);
 gboolean library_item_matches(const LibraryItem *i, const char *query);
+
+/* --- shared by the interfaces --- */
+
+typedef struct {
+	char *text;           /* always set, also a fallback for the image */
+	GBytes *image;        /* the image file, or NULL */
+} Preview;
+
+Preview *preview_load(OpkInfo *info, OpkNode *node);
+void preview_free(Preview *p);
+/* Factor to enlarge small pixel art by, at least 1. */
+int preview_zoom(int width, int height, int target);
+/* FALSE for sizes that no icon or screenshot has. */
+gboolean image_size_ok(gint64 width, gint64 height);
+/* Text for the problems page and the compatibility page. */
+char *problems_text(OpkInfo *info, guint *count);
+char *compat_text(const Device *d, OpkInfo *info);
+char *library_item_note(const LibraryItem *i);
+/* TRUE if extracting node (or everything, for the root) would hit existing files. */
+gboolean extract_would_replace(OpkNode *node, const char *dest);
+
+/* Changes to a package that are not written yet. */
+typedef struct {
+	char *path;
+	GPtrArray *files, *old, *text;  /* names and contents of the .desktop files */
+	guint current;
+} Draft;
+
+typedef struct { const char *key, *label, *hint; } DraftField;
+#define DRAFT_FIELDS 9
+extern const DraftField draft_fields[DRAFT_FIELDS];
+
+Draft *draft_new(OpkInfo *info);
+void draft_free(Draft *d);
+/* Value in the current .desktop file, never NULL. */
+char *draft_get(Draft *d, int field);
+/* Leaves the file alone when the value is the same. */
+void draft_set(Draft *d, int field, const char *value);
+/* The edits to write, or NULL with a reason. image is a PNG file or NULL. */
+GPtrArray *draft_finish(Draft *d, const char *image, GError **error);

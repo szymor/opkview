@@ -1,19 +1,8 @@
 #include "gui.h"
 
-#include <string.h>
-
-static const struct { const char *key, *label; } keys[] = {
-	{ "Name", "Name" }, { "Comment", "Comment" }, { "Version", "Version" }, { "Exec", "Command" },
-	{ "Icon", "Icon name" }, { "Categories", "Categories" }, { "X-OD-Manual", "Manual" },
-	{ "MimeType", "Opens types" }, { "Terminal", "Terminal" },
-};
-#define N_KEYS G_N_ELEMENTS(keys)
-
 typedef struct {
-	GtkWidget *dialog, *grid, *entry[N_KEYS], *image, *status;
-	char *path;
-	GPtrArray *files, *old, *text;  /* names and contents of the .desktop files */
-	int current;
+	GtkWidget *dialog, *grid, *entry[DRAFT_FIELDS], *image, *status;
+	Draft *draft;
 	gboolean closed;
 	GCancellable *job;
 	char *dest;
@@ -24,43 +13,30 @@ typedef struct {
 static void edit_free(gpointer p)
 {
 	Edit *e = p;
-	g_free(e->path);
+	draft_free(e->draft);
 	g_free(e->dest);
-	g_ptr_array_unref(e->files);
-	g_ptr_array_unref(e->old);
-	g_ptr_array_unref(e->text);
 	g_clear_object(&e->job);
 	g_free(e);
 }
 
-/* Entries to text. Only fields that differ are written. */
 static void store(Edit *e)
 {
-	for (gsize i = 0; i < N_KEYS; i++) {
-		const char *value = gtk_entry_get_text(GTK_ENTRY(e->entry[i]));
-		char **text = (char **)&e->text->pdata[e->current];
-		g_autofree char *old = desktop_get(*text, keys[i].key);
-		g_autofree char *new = g_strstrip(g_strdup(value));
-		if (!strcmp(old ? old : "", new))
-			continue;
-		char *t = desktop_set(*text, keys[i].key, new);
-		g_free(*text);
-		*text = t;
-	}
+	for (int i = 0; i < DRAFT_FIELDS; i++)
+		draft_set(e->draft, i, gtk_entry_get_text(GTK_ENTRY(e->entry[i])));
 }
 
 static void fill(Edit *e)
 {
-	for (gsize i = 0; i < N_KEYS; i++) {
-		g_autofree char *v = desktop_get(e->text->pdata[e->current], keys[i].key);
-		gtk_entry_set_text(GTK_ENTRY(e->entry[i]), v ? v : "");
+	for (int i = 0; i < DRAFT_FIELDS; i++) {
+		g_autofree char *v = draft_get(e->draft, i);
+		gtk_entry_set_text(GTK_ENTRY(e->entry[i]), v);
 	}
 }
 
 static void file_changed(GtkComboBox *c, Edit *e)
 {
 	store(e);
-	e->current = gtk_combo_box_get_active(c);
+	e->draft->current = gtk_combo_box_get_active(c);
 	fill(e);
 }
 
@@ -110,60 +86,25 @@ static void save_done(GObject *source, GAsyncResult *res, gpointer u)
 
 static void save(Edit *e, gboolean as)
 {
-	GPtrArray *edits = g_ptr_array_new_with_free_func((GDestroyNotify)opk_edit_free);
 	g_autofree char *image = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(e->image));
-	const char *problem = NULL;
 	g_autoptr(GError) err = NULL;
 	store(e);
-
-	if (image) {
-		char *data;
-		gsize len;
-		g_autofree char *icon = desktop_get(e->text->pdata[e->current], "Icon");
-		if (!icon || !*icon) {
-			g_free(icon);
-			icon = g_strdup("icon");
-			char *t = desktop_set(e->text->pdata[e->current], "Icon", icon);
-			g_free(e->text->pdata[e->current]);
-			e->text->pdata[e->current] = t;
-			fill(e);
-		}
-		if (strchr(icon, '/')) {
-			problem = "The icon name cannot contain a slash.";
-		} else if (!g_file_get_contents(image, &data, &len, &err)) {
-			problem = err->message;
-		} else {
-			g_autoptr(GBytes) b = g_bytes_new_take(data, len);
-			g_autofree char *name = g_strconcat(icon, ".png", NULL);
-			if (len < 8 || memcmp(data, "\x89PNG\r\n\x1a\n", 8))
-				problem = "The new icon must be a PNG image.";
-			else
-				g_ptr_array_add(edits, opk_edit_new(name, b));
-		}
-	}
-	for (guint i = 0; i < e->files->len; i++) {
-		if (!strcmp(e->old->pdata[i], e->text->pdata[i]))
-			continue;
-		g_autoptr(GBytes) b = g_bytes_new(e->text->pdata[i], strlen(e->text->pdata[i]));
-		g_ptr_array_add(edits, opk_edit_new(e->files->pdata[i], b));
-	}
-	if (!problem && !edits->len)
-		problem = "Nothing was changed.";
-	if (problem) {
-		gtk_label_set_text(GTK_LABEL(e->status), problem);
-		g_ptr_array_unref(edits);
+	GPtrArray *edits = draft_finish(e->draft, image, &err);
+	fill(e); /* an icon name may have been added */
+	if (!edits) {
+		gtk_label_set_text(GTK_LABEL(e->status), err->message);
 		return;
 	}
 
 	g_free(e->dest);
 	e->dest = as ? choose_path(GTK_WINDOW(e->dialog), "Save the Package As",
-		GTK_FILE_CHOOSER_ACTION_SAVE, "_Save", e->path, TRUE) : g_strdup(e->path);
+		GTK_FILE_CHOOSER_ACTION_SAVE, "_Save", e->draft->path, TRUE) : g_strdup(e->draft->path);
 	if (!e->dest) {
 		g_ptr_array_unref(edits);
 		return;
 	}
 	Work *w = g_new0(Work, 1);
-	w->src = g_strdup(e->path);
+	w->src = g_strdup(e->draft->path);
 	w->dest = g_strdup(e->dest);
 	w->edits = edits;
 	e->job = g_cancellable_new();
@@ -206,10 +147,7 @@ void edit_dialog(GtkWindow *parent, OpkInfo *info,
 	void (*done)(gpointer, const char *), gpointer user)
 {
 	Edit *e = g_new0(Edit, 1);
-	e->path = g_strdup(opk_path(info->opk));
-	e->files = g_ptr_array_new_with_free_func(g_free);
-	e->old = g_ptr_array_new_with_free_func(g_free);
-	e->text = g_ptr_array_new_with_free_func(g_free);
+	e->draft = draft_new(info);
 	e->done = done;
 	e->user = user;
 	e->dialog = gtk_dialog_new_with_buttons("Edit Package", parent,
@@ -224,26 +162,22 @@ void edit_dialog(GtkWindow *parent, OpkInfo *info,
 	gtk_grid_set_column_spacing(g, 12);
 	gtk_container_set_border_width(GTK_CONTAINER(e->grid), 12);
 	GtkWidget *files = gtk_combo_box_text_new();
-	for (guint i = 0; i < info->apps->len; i++) {
-		OpkApp *a = info->apps->pdata[i];
-		g_autofree char *shown = g_filename_display_name(a->node->name);
-		g_ptr_array_add(e->files, g_strdup(a->node->name));
-		g_ptr_array_add(e->old, g_strdup(a->text));
-		g_ptr_array_add(e->text, g_strdup(a->text));
+	for (guint i = 0; i < e->draft->files->len; i++) {
+		g_autofree char *shown = g_filename_display_name(e->draft->files->pdata[i]);
 		gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(files), shown);
 	}
 	gtk_combo_box_set_active(GTK_COMBO_BOX(files), 0);
 	int row = 0;
 	gtk_grid_attach(g, gtk_label_new("File"), 0, row, 1, 1);
 	gtk_grid_attach(g, files, 1, row++, 1, 1);
-	for (gsize i = 0; i < N_KEYS; i++) {
+	for (int i = 0; i < DRAFT_FIELDS; i++) {
 		e->entry[i] = gtk_entry_new();
 		gtk_widget_set_hexpand(e->entry[i], TRUE);
-		gtk_grid_attach(g, gtk_label_new(keys[i].label), 0, row, 1, 1);
+		if (draft_fields[i].hint)
+			gtk_entry_set_placeholder_text(GTK_ENTRY(e->entry[i]), draft_fields[i].hint);
+		gtk_grid_attach(g, gtk_label_new(draft_fields[i].label), 0, row, 1, 1);
 		gtk_grid_attach(g, e->entry[i], 1, row++, 1, 1);
 	}
-	gtk_entry_set_placeholder_text(GTK_ENTRY(e->entry[5]), "games;");
-	gtk_entry_set_placeholder_text(GTK_ENTRY(e->entry[8]), "true or false");
 	e->image = gtk_file_chooser_button_new("Choose a PNG Image", GTK_FILE_CHOOSER_ACTION_OPEN);
 	GtkFileFilter *f = gtk_file_filter_new();
 	gtk_file_filter_set_name(f, "PNG images");

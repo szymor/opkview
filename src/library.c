@@ -1,4 +1,5 @@
 #include "info.h"
+#include "plat.h"
 
 #include <string.h>
 
@@ -8,7 +9,7 @@ void library_item_free(LibraryItem *i)
 {
 	if (!i)
 		return;
-	char *strings[] = { i->path, i->title, i->platforms, i->categories, i->version, i->error, i->hash };
+	char *strings[] = { i->path, i->title, i->platforms, i->categories, i->version, i->error };
 	for (gsize n = 0; n < G_N_ELEMENTS(strings); n++)
 		g_free(strings[n]);
 	if (i->icon)
@@ -64,16 +65,42 @@ static LibraryItem *load(char *path)
 	return it;
 }
 
-static char *hash_file(const char *path, GCancellable *cancel)
+/* Compares whole files; packages of equal size are rare unless they are equal. */
+static gboolean same_file(const char *a, const char *b, GCancellable *cancel)
 {
-	g_autoptr(GFile) f = g_file_new_for_path(path);
-	g_autoptr(GFileInputStream) in = g_file_read(f, cancel, NULL);
-	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
-	g_autofree char *buf = g_malloc(65536);
-	gssize n = -1;
-	while (in && (n = g_input_stream_read(G_INPUT_STREAM(in), buf, 65536, cancel, NULL)) > 0)
-		g_checksum_update(sum, (guchar *)buf, n);
-	return n == 0 ? g_strdup(g_checksum_get_string(sum)) : NULL;
+	const gsize chunk = 256 * 1024;
+	FILE *fa = plat_open(a, "rb"), *fb = plat_open(b, "rb");
+	g_autofree char *ba = g_malloc(chunk), *bb = g_malloc(chunk);
+	gboolean same = fa && fb;
+	while (same) {
+		gsize n = fread(ba, 1, chunk, fa);
+		same = fread(bb, 1, chunk, fb) == n && !memcmp(ba, bb, n) && !ferror(fa) && !ferror(fb) &&
+			!g_cancellable_is_cancelled(cancel);
+		if (n < chunk)
+			break;
+	}
+	if (fa)
+		fclose(fa);
+	if (fb)
+		fclose(fb);
+	return same;
+}
+
+static void group_files(GPtrArray *items, GCancellable *cancel)
+{
+	int next = 0;
+	for (guint i = 1; i < items->len; i++) {
+		LibraryItem *it = items->pdata[i];
+		for (guint j = 0; !it->error && j < i; j++) {
+			LibraryItem *other = items->pdata[j];
+			if (other->error || other->size != it->size || !same_file(other->path, it->path, cancel))
+				continue;
+			if (!other->same_file)
+				other->same_file = ++next;
+			it->same_file = other->same_file;
+			break;
+		}
+	}
 }
 
 static int by_title(gconstpointer a, gconstpointer b)
@@ -83,30 +110,6 @@ static int by_title(gconstpointer a, gconstpointer b)
 	return c ? c : strcmp(x->path, y->path);
 }
 
-/* Gives items with the same key a common number; items without a key get 0. */
-static void group(GPtrArray *items, char *(*key)(LibraryItem *), gsize field)
-{
-	g_autoptr(GHashTable) first = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	int next = 0;
-	for (guint i = 0; i < items->len; i++) {
-		LibraryItem *it = items->pdata[i], *other;
-		char *k = key(it);
-		if (!k)
-			continue;
-		if ((other = g_hash_table_lookup(first, k))) {
-			int *g = &G_STRUCT_MEMBER(int, other, field);
-			if (!*g)
-				*g = ++next;
-			G_STRUCT_MEMBER(int, it, field) = *g;
-			g_free(k);
-		} else {
-			g_hash_table_insert(first, k, it);
-		}
-	}
-}
-
-static char *hash_key(LibraryItem *it) { return g_strdup(it->hash); }
-
 static char *app_key(LibraryItem *it)
 {
 	if (it->error || !it->platforms)
@@ -115,40 +118,44 @@ static char *app_key(LibraryItem *it)
 	return g_strconcat(t, "\n", it->platforms, NULL);
 }
 
+static void group_apps(GPtrArray *items)
+{
+	g_autoptr(GHashTable) first = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	int next = 0;
+	for (guint i = 0; i < items->len; i++) {
+		LibraryItem *it = items->pdata[i], *other;
+		char *k = app_key(it);
+		if (k && (other = g_hash_table_lookup(first, k))) {
+			if (!other->same_app)
+				other->same_app = ++next;
+			it->same_app = other->same_app;
+			g_free(k);
+		} else if (k) {
+			g_hash_table_insert(first, k, it);
+		}
+	}
+}
+
 GPtrArray *library_scan(const char *dir, GCancellable *cancel, GError **error)
 {
 	g_autoptr(GPtrArray) paths = g_ptr_array_new();
 	if (!find(dir, paths, 0, cancel, error))
 		return NULL;
 	GPtrArray *items = g_ptr_array_new_with_free_func((GDestroyNotify)library_item_free);
-	g_autoptr(GHashTable) sizes = g_hash_table_new(g_direct_hash, g_direct_equal);
 	for (guint i = 0; i < paths->len; i++) {
 		if (g_cancellable_is_cancelled(cancel)) {
 			g_free(paths->pdata[i]);
 			continue;
 		}
-		LibraryItem *it = load(paths->pdata[i]);
-		g_ptr_array_add(items, it);
-		if (it->error)
-			continue;
-		/* hash only files that share their size with another one */
-		gpointer k = GSIZE_TO_POINTER((gsize)it->size);
-		LibraryItem *other = g_hash_table_lookup(sizes, k);
-		if (!other) {
-			g_hash_table_insert(sizes, k, it);
-		} else {
-			if (!other->hash)
-				other->hash = hash_file(other->path, cancel);
-			it->hash = hash_file(it->path, cancel);
-		}
+		g_ptr_array_add(items, load(paths->pdata[i]));
 	}
+	g_ptr_array_sort(items, by_title);
+	group_files(items, cancel);
+	group_apps(items);
 	if (g_cancellable_set_error_if_cancelled(cancel, error)) {
 		g_ptr_array_unref(items);
 		return NULL;
 	}
-	g_ptr_array_sort(items, by_title);
-	group(items, hash_key, G_STRUCT_OFFSET(LibraryItem, same_file));
-	group(items, app_key, G_STRUCT_OFFSET(LibraryItem, same_app));
 	return items;
 }
 

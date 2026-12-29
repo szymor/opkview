@@ -76,9 +76,7 @@ static void scan_done(GObject *source, GAsyncResult *res, gpointer u)
 		g_autofree char *size = it->error ? NULL : size_text(it->size);
 		g_autofree char *file = g_filename_display_name(
 			g_str_has_prefix(it->path, l->dir) ? it->path + strlen(l->dir) + (g_str_has_suffix(l->dir, "/") ? 0 : 1) : it->path);
-		g_autofree char *status = it->error ? g_strdup(it->error) :
-			it->same_file ? g_strdup_printf("identical file (group %d)", it->same_file) :
-			it->same_app ? g_strdup_printf("same application (group %d)", it->same_app) : NULL;
+		g_autofree char *status = library_item_note(it);
 		gtk_list_store_insert_with_values(l->store, NULL, -1, COL_ICON, icon, COL_TITLE, it->title,
 			COL_PLATFORMS, it->platforms, COL_CATEGORIES, it->categories, COL_SIZE, size,
 			COL_STATUS, status, COL_FILE, file, COL_BYTES, it->size, COL_ITEM, it, -1);

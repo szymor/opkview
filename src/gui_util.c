@@ -53,7 +53,7 @@ char *choose_path(GtkWindow *parent, const char *title, GtkFileChooserAction act
 static void size_prepared(GdkPixbufLoader *l, int w, int h, gpointer max)
 {
 	int m = GPOINTER_TO_INT(max);
-	if ((gint64)w * h > 50 * 1000 * 1000)
+	if (!image_size_ok(w, h))
 		gdk_pixbuf_loader_set_size(l, 0, 0); /* makes the loader give up */
 	else if (m && MAX(w, h) > m)
 		gdk_pixbuf_loader_set_size(l, MAX(1, (gint64)w * m / MAX(w, h)), MAX(1, (gint64)h * m / MAX(w, h)));
