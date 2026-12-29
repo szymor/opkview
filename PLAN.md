@@ -41,3 +41,34 @@ All work happens on `master`, one commit per step.
 - The program starts only from its own directory.
 - Extraction drops permissions, mishandles symlinks and reports no errors.
 - File names from the package are used unchecked when extracting.
+
+# Windows port plan
+
+Goal: a native Win32 app next to the GTK one, sharing the C core. One `.exe` without DLLs.
+
+## Decisions
+
+- Separate interfaces: GTK 3 on Linux, plain Win32 on Windows. No framework.
+- Everything that is not drawing belongs in the core: previews and editing rules move there.
+- The core is one source for both systems. On Windows, `glite` replaces the few GLib
+  functions it uses. `-Dglib=disabled` builds `opktool` that way on Linux too, for testing.
+- Packages are written by our own squashfs writer, not `mksquashfs`. It copies modes and links
+  straight from the old package, which Windows could not keep in a temporary folder.
+- Paths are UTF-8 inside and converted to wide strings at the system calls.
+- Built with MinGW-w64, locally and in CI (MSYS2). Tested with Wine and on a Windows runner.
+
+## Left out on Windows
+
+Dark mode, thumbnails in Explorer, an installer and file associations, a size column in the
+file tree. Links are extracted as copies, because creating links needs special rights.
+
+## Steps
+
+- [ ] Own squashfs writer, used on Linux as well
+- [ ] Previews and editing rules moved into the core
+- [ ] `glite` and the platform layer
+- [ ] `opktool.exe`, passing the tests
+- [ ] Win32 viewer: file tree, previews, compatibility, problems, extraction, drag and drop
+- [ ] Win32 comparison, editing and library windows
+- [ ] CI builds and tests both systems and publishes them in one release
+- [ ] Readme
