@@ -1,20 +1,25 @@
 /* Parsers that work on plain memory: text, .desktop files, ELF, file types. */
 #pragma once
-#include <gio/gio.h>
+#include "base.h"
 
 /* Converts text of unknown encoding to valid UTF-8 and removes CRs. */
 char *text_to_utf8(const void *data, gsize len);
 /* Such as "1.5 MB". */
 char *size_text(guint64 size);
 
-/* --- .desktop --- */
+/* --- .desktop and .ini --- */
 
-/* Value of key in [Desktop Entry]; the last one wins. NULL when absent. */
+/* Value of key in [group]; the last one wins. NULL when absent. */
+char *ini_get(const char *text, const char *group, const char *key);
+gboolean ini_has_group(const char *text, const char *group);
+/* First word of a command line, with quotes and backslashes handled. */
+char *first_word(const char *command);
+
+/* The same for [Desktop Entry]. */
 char *desktop_get(const char *text, const char *key);
 /* Returns new text with key changed, added, or removed (value NULL or "").
  * All other lines stay as they are. */
 char *desktop_set(const char *text, const char *key, const char *value);
-gboolean desktop_has_group(const char *text);
 /* Platform from "name.platform.desktop", or NULL. */
 char *desktop_platform(const char *filename);
 gboolean desktop_is_name(const char *filename);

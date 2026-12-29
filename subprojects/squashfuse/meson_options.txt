@@ -1,0 +1,1 @@
+option('lzo', type: 'feature', value: 'enabled', description: 'Read and write LZO packages')

@@ -1,6 +1,6 @@
 #include "info.h"
 
-#include <elf.h>
+#include "elf_defs.h"
 #include <string.h>
 
 static void issue_free(gpointer p)
@@ -134,7 +134,7 @@ static void check_app(OpkInfo *info, OpkApp *a, GPtrArray *out)
 		issue_add(out, ISSUE_ERROR, "%s: no platform in the file name, expected name.platform.desktop", file);
 	else if (dots != 2)
 		issue_add(out, ISSUE_WARNING, "%s: extra dots in the file name can hide the platform from launchers", file);
-	if (!desktop_has_group(a->text))
+	if (!ini_has_group(a->text, "Desktop Entry"))
 		issue_add(out, ISSUE_ERROR, "%s: the [Desktop Entry] line is missing", file);
 	if (!a->name)
 		issue_add(out, ISSUE_ERROR, "%s: Name is missing", file);

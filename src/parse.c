@@ -1,49 +1,92 @@
 #include "parse.h"
 
-#include <elf.h>
+#include "elf_defs.h"
 #include <string.h>
+
+static void add_char(GString *s, guint32 c)
+{
+	if (!c)
+		c = ' '; /* NUL would cut the text */
+	if (c > 0x10ffff || (c >= 0xd800 && c < 0xe000))
+		c = 0xfffd;
+	if (c < 0x80) {
+		g_string_append_c(s, c);
+	} else if (c < 0x800) {
+		g_string_append_c(s, 0xc0 | c >> 6);
+		g_string_append_c(s, 0x80 | (c & 0x3f));
+	} else {
+		if (c < 0x10000) {
+			g_string_append_c(s, 0xe0 | c >> 12);
+		} else {
+			g_string_append_c(s, 0xf0 | c >> 18);
+			g_string_append_c(s, 0x80 | (c >> 12 & 0x3f));
+		}
+		g_string_append_c(s, 0x80 | (c >> 6 & 0x3f));
+		g_string_append_c(s, 0x80 | (c & 0x3f));
+	}
+}
+
+/* Text in 16 or 32-bit units with a byte order mark. */
+static void add_wide(GString *s, const guint8 *p, gsize len, int size, gboolean be)
+{
+	guint32 high = 0;
+	for (gsize i = 0; i + size <= len; i += size) {
+		guint32 c = 0;
+		for (int k = 0; k < size; k++)
+			c |= (guint32)p[i + (be ? size - 1 - k : k)] << (8 * k);
+		if (size == 2 && c >= 0xd800 && c < 0xdc00) {
+			high = c;
+			continue;
+		}
+		if (high && c >= 0xdc00 && c < 0xe000)
+			c = 0x10000 + ((high - 0xd800) << 10) + (c - 0xdc00);
+		high = 0;
+		if (i || c != 0xfeff)
+			add_char(s, c);
+	}
+}
 
 char *text_to_utf8(const void *data, gsize len)
 {
+	/* Windows-1252 differs from Latin-1 only here; 0 marks unused codes */
+	static const guint16 cp1252[32] = {
+		0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017d, 0,
+		0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0, 0x017e, 0x0178,
+	};
 	const guint8 *p = data;
-	char *s = NULL;
-	gsize out = 0;
-	if (len >= 3 && !memcmp(p, "\xef\xbb\xbf", 3)) {
-		p += 3;
-		len -= 3;
-	} else if (len >= 4 && (!memcmp(p, "\xff\xfe\0\0", 4) || !memcmp(p, "\0\0\xfe\xff", 4))) {
-		s = g_convert((const char *)p, len & ~3u, "UTF-8", "UTF-32", NULL, &out, NULL);
-	} else if (len >= 2 && (!memcmp(p, "\xff\xfe", 2) || !memcmp(p, "\xfe\xff", 2))) {
-		s = g_convert((const char *)p, len & ~1u, "UTF-8", "UTF-16", NULL, &out, NULL);
-	}
-	if (!s && !g_utf8_validate((const char *)p, len, NULL)) {
-		s = g_convert((const char *)p, len, "UTF-8", "CP1252", NULL, &out, NULL);
-		if (!s)
-			s = g_convert((const char *)p, len, "UTF-8", "ISO-8859-1", NULL, &out, NULL);
-	}
-	if (s)
-		len = out;
-	else
-		s = g_strndup((const char *)p, len);
-
-	/* NUL bytes would cut the text; CRs show up as boxes */
-	char *w = s;
-	for (gsize i = 0; i < len; i++) {
-		if (s[i] == '\r') {
-			if (i + 1 < len && s[i + 1] == '\n')
-				continue;
-			*w++ = '\n';
-		} else {
-			*w++ = s[i] ? s[i] : ' ';
+	GString *s = g_string_new(NULL);
+	if (len >= 4 && !memcmp(p, "\xff\xfe\0\0", 4)) {
+		add_wide(s, p, len, 4, FALSE);
+	} else if (len >= 4 && !memcmp(p, "\0\0\xfe\xff", 4)) {
+		add_wide(s, p, len, 4, TRUE);
+	} else if (len >= 2 && !memcmp(p, "\xff\xfe", 2)) {
+		add_wide(s, p, len, 2, FALSE);
+	} else if (len >= 2 && !memcmp(p, "\xfe\xff", 2)) {
+		add_wide(s, p, len, 2, TRUE);
+	} else {
+		if (len >= 3 && !memcmp(p, "\xef\xbb\xbf", 3)) {
+			p += 3;
+			len -= 3;
+		}
+		for (gsize i = 0; i < len; i++)
+			g_string_append_c(s, p[i] ? p[i] : ' ');
+		if (!g_utf8_validate(s->str, s->len, NULL)) {
+			g_string_truncate(s, 0);
+			for (gsize i = 0; i < len; i++)
+				add_char(s, p[i] >= 0x80 && p[i] < 0xa0 && cp1252[p[i] - 0x80] ? cp1252[p[i] - 0x80] : p[i]);
 		}
 	}
-	*w = 0;
-	if (!g_utf8_validate(s, -1, NULL)) {
-		char *v = g_utf8_make_valid(s, -1);
-		g_free(s);
-		s = v;
+
+	/* CRs show up as boxes */
+	char *w = s->str;
+	for (char *r = s->str; *r; r++) {
+		if (*r != '\r')
+			*w++ = *r;
+		else if (r[1] != '\n')
+			*w++ = '\n';
 	}
-	return s;
+	*w = 0;
+	return g_string_free(s, FALSE);
 }
 
 char *size_text(guint64 size)
@@ -53,13 +96,14 @@ char *size_text(guint64 size)
 
 /* --- .desktop --- */
 
-static gboolean is_group(const char *line, gboolean *entry)
+static gboolean is_group(const char *line, const char *group, gboolean *in)
 {
+	gsize n = strlen(group);
 	while (*line == ' ' || *line == '\t')
 		line++;
 	if (*line != '[')
 		return FALSE;
-	*entry = g_str_has_prefix(line, "[Desktop Entry]");
+	*in = !strncmp(line + 1, group, n) && line[1 + n] == ']';
 	return TRUE;
 }
 
@@ -77,19 +121,24 @@ static const char *line_value(const char *line, const char *key)
 	return *line == '=' ? line + 1 : NULL;
 }
 
-char *desktop_get(const char *text, const char *key)
+char *ini_get(const char *text, const char *group, const char *key)
 {
 	g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
 	gboolean in = FALSE;
 	char *found = NULL;
 	for (char **l = lines; *l; l++) {
 		const char *v;
-		if (is_group(*l, &in) || !in || !(v = line_value(*l, key)))
+		if (is_group(*l, group, &in) || !in || !(v = line_value(*l, key)))
 			continue;
 		g_free(found);
 		found = g_strstrip(g_strdup(v));
 	}
 	return found;
+}
+
+char *desktop_get(const char *text, const char *key)
+{
+	return ini_get(text, "Desktop Entry", key);
 }
 
 char *desktop_set(const char *text, const char *key, const char *value)
@@ -101,7 +150,7 @@ char *desktop_set(const char *text, const char *key, const char *value)
 	guint insert = 0; /* after the last non-empty line of the group */
 
 	for (char **l = lines; *l; l++) {
-		if (is_group(*l, &in)) {
+		if (is_group(*l, "Desktop Entry", &in)) {
 			seen |= in;
 		} else if (in && line_value(*l, key)) {
 			if (!done) {
@@ -131,14 +180,31 @@ char *desktop_set(const char *text, const char *key, const char *value)
 	return s;
 }
 
-gboolean desktop_has_group(const char *text)
+gboolean ini_has_group(const char *text, const char *group)
 {
 	g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
 	gboolean in = FALSE;
 	for (char **l = lines; *l; l++)
-		if (is_group(*l, &in) && in)
+		if (is_group(*l, group, &in) && in)
 			return TRUE;
 	return FALSE;
+}
+
+char *first_word(const char *s)
+{
+	GString *w = g_string_new(NULL);
+	char quote = 0;
+	while (*s == ' ' || *s == '\t')
+		s++;
+	for (; *s && (quote || (*s != ' ' && *s != '\t')); s++) {
+		if (*s == '\\' && s[1] && quote != '\'')
+			g_string_append_c(w, *++s);
+		else if (quote ? *s == quote : *s == '"' || *s == '\'')
+			quote = quote ? 0 : *s;
+		else
+			g_string_append_c(w, *s);
+	}
+	return g_string_free(w, FALSE);
 }
 
 gboolean desktop_is_name(const char *filename)
@@ -155,9 +221,6 @@ char *desktop_platform(const char *filename)
 
 /* --- ELF --- */
 
-#ifndef PT_MIPS_ABIFLAGS
-#define PT_MIPS_ABIFLAGS 0x70000003
-#endif
 
 static guint64 num(const guint8 *p, int size, gboolean be)
 {
@@ -213,7 +276,7 @@ ElfInfo *elf_parse(ReadFn read, void *ctx)
 {
 	guint8 h[64];
 	gssize got = read(ctx, h, sizeof h, 0);
-	if (got < 52 || memcmp(h, ELFMAG, SELFMAG) || (h[4] != 1 && h[4] != 2) ||
+	if (got < 52 || memcmp(h, "\x7f" "ELF", 4) || (h[4] != 1 && h[4] != 2) ||
 	    (h[5] != 1 && h[5] != 2))
 		return NULL;
 	gboolean w = h[4] == 2, be = h[5] == 2;

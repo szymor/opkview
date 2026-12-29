@@ -22,3 +22,7 @@ typedef struct {
 } PlatStat;
 /* Does not follow links. Windows has no modes; those are made up. */
 gboolean plat_stat(const char *path, PlatStat *st);
+
+/* fd points to an sqfs_fd_t. Fails for anything but regular files. */
+gboolean plat_open_image(const char *path, void *fd, guint64 *size, GError **error);
+void plat_close_image(void *fd);

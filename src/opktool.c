@@ -5,7 +5,6 @@
 #include <locale.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 
 /* Exit codes, as in diff(1): 0 fine, 1 problems or differences, 2 failure. */
 enum { OK, FOUND, FAILED };
@@ -184,7 +183,7 @@ static int cmd_extract(int argc, char **argv)
 		skipped += s;
 	}
 	if (skipped)
-		g_printerr("opktool: skipped %u special files\n", skipped);
+		g_printerr("opktool: skipped %u links or special files\n", skipped);
 	return OK;
 }
 
@@ -341,6 +340,8 @@ static int cmd_set(int argc, char **argv)
 	g_autoptr(GPtrArray) edits = g_ptr_array_new_with_free_func((GDestroyNotify)opk_edit_free);
 	g_autoptr(GBytes) data = g_bytes_new(text, strlen(text));
 	g_ptr_array_add(edits, opk_edit_new(app->node->name, data));
+	/* Windows does not replace open files */
+	g_clear_pointer(&info, opk_info_free);
 	return repack(argv[0], out, edits);
 }
 
@@ -434,9 +435,8 @@ static int cmd_scan(int argc, char **argv)
 	return print(s);
 }
 
-int main(int argc, char **argv)
+static int run(int argc, char **argv)
 {
-	setlocale(LC_ALL, "");
 	if (argc < 2)
 		return misuse();
 	const char *c = argv[1];
@@ -464,3 +464,29 @@ int main(int argc, char **argv)
 	}
 	return misuse();
 }
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+
+int wmain(int argc, wchar_t **wide)
+{
+	char **argv = g_new0(char *, argc + 1);
+	for (int i = 0; i < argc; i++)
+		argv[i] = glite_utf8(wide[i]);
+	_setmode(_fileno(stdout), _O_BINARY); /* cat must not change files */
+	UINT old = GetConsoleOutputCP();
+	SetConsoleOutputCP(CP_UTF8);
+	int rc = run(argc, argv);
+	fflush(stdout);
+	SetConsoleOutputCP(old);
+	return rc;
+}
+#else
+int main(int argc, char **argv)
+{
+	setlocale(LC_ALL, "");
+	return run(argc, argv);
+}
+#endif

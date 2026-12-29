@@ -1,6 +1,7 @@
 #include "info.h"
 
-#include <elf.h>
+#include "elf_defs.h"
+#include <stdlib.h>
 #include <string.h>
 
 /* Processor, float ABI, libc and libraries follow the firmware sources:
@@ -81,15 +82,38 @@ static int one_of(const char *value, const char *const *names, int fallback)
 	return fallback;
 }
 
+static int ini_int(const char *text, const char *key, int fallback)
+{
+	g_autofree char *v = ini_get(text, "Device", key);
+	return v && *v ? atoi(v) : fallback;
+}
+
+/* Items separated by semicolons, or NULL. */
+static char **ini_list(const char *text, const char *key)
+{
+	g_autofree char *v = ini_get(text, "Device", key);
+	if (!v || !*v)
+		return NULL;
+	g_auto(GStrv) parts = g_strsplit(v, ";", -1);
+	GPtrArray *out = g_ptr_array_new();
+	for (char **p = parts; *p; p++)
+		if (*g_strstrip(*p))
+			g_ptr_array_add(out, g_strdup(*p));
+	g_ptr_array_add(out, NULL);
+	return (char **)g_ptr_array_free(out, FALSE);
+}
+
 Device *device_from_file(const char *path, GError **error)
 {
 	static const char *const floats[] = { "any", "soft", "hard", NULL };
 	static const char *const libcs[] = { "any", "uclibc", "musl", "glibc", NULL };
-	const char *g = "Device";
-	g_autoptr(GKeyFile) k = g_key_file_new();
-	if (!g_key_file_load_from_file(k, path, G_KEY_FILE_NONE, error))
+	char *raw;
+	gsize len;
+	if (!g_file_get_contents(path, &raw, &len, error))
 		return NULL;
-	if (!g_key_file_has_group(k, g)) {
+	g_autofree char *text = text_to_utf8(raw, len);
+	g_free(raw);
+	if (!ini_has_group(text, "Device")) {
 		g_set_error(error, OPK_ERROR, OPK_ERROR_ARG, "%s: the [Device] group is missing", path);
 		return NULL;
 	}
@@ -97,28 +121,27 @@ Device *device_from_file(const char *path, GError **error)
 	d->id = g_path_get_basename(path);
 	if (g_str_has_suffix(d->id, ".ini"))
 		d->id[strlen(d->id) - 4] = 0;
-	d->name = g_key_file_get_string(k, g, "Name", NULL);
+	d->name = ini_get(text, "Device", "Name");
 	if (!d->name)
 		d->name = g_strdup(d->id);
-	d->platforms = g_key_file_get_string_list(k, g, "Platforms", NULL, NULL);
+	d->platforms = ini_list(text, "Platforms");
 	if (!d->platforms)
 		d->platforms = g_strsplit(d->id, ";", -1);
-	d->arch = g_key_file_get_string(k, g, "Arch", NULL);
+	d->arch = ini_get(text, "Device", "Arch");
 	if (!d->arch)
 		d->arch = g_strdup("mips");
-	d->bits = g_key_file_get_integer(k, g, "Bits", NULL);
-	if (!d->bits)
-		d->bits = 32;
-	d->big_endian = g_key_file_get_boolean(k, g, "BigEndian", NULL);
-	d->isa = g_key_file_get_integer(k, g, "ISA", NULL);
-	d->isa_rev = g_key_file_get_integer(k, g, "Release", NULL);
-	g_autofree char *fp = g_key_file_get_string(k, g, "Float", NULL);
-	g_autofree char *libc = g_key_file_get_string(k, g, "Libc", NULL);
+	d->bits = ini_int(text, "Bits", 32);
+	d->isa = ini_int(text, "ISA", 0);
+	d->isa_rev = ini_int(text, "Release", 0);
+	g_autofree char *be = ini_get(text, "Device", "BigEndian");
+	d->big_endian = be && !g_ascii_strcasecmp(be, "true");
+	g_autofree char *fp = ini_get(text, "Device", "Float");
+	g_autofree char *libc = ini_get(text, "Device", "Libc");
 	d->fp = one_of(fp, floats, FLOAT_UNKNOWN);
 	d->libc = one_of(libc, libcs, LIBC_NONE);
 
-	g_autofree char *root = g_key_file_get_string(k, g, "RootFS", NULL);
-	g_auto(GStrv) libs = g_key_file_get_string_list(k, g, "Libraries", NULL, NULL);
+	g_autofree char *root = ini_get(text, "Device", "RootFS");
+	g_auto(GStrv) libs = ini_list(text, "Libraries");
 	GPtrArray *all = g_ptr_array_new();
 	for (char **l = libs; l && *l; l++)
 		g_ptr_array_add(all, lib_stem(*l));

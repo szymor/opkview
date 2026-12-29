@@ -68,19 +68,6 @@ static char *get(const char *text, const char *key)
 	return v;
 }
 
-/* First word of Exec=, with quotes handled. */
-static char *first_word(const char *exec)
-{
-	char **argv = NULL, *word;
-	if (g_shell_parse_argv(exec, NULL, &argv, NULL)) {
-		word = g_strdup(argv[0]);
-		g_strfreev(argv);
-	} else {
-		word = g_strndup(exec, strcspn(exec, " \t"));
-	}
-	return word;
-}
-
 static OpkNode *find_file(Opk *opk, const char *path)
 {
 	OpkNode *n = path ? opk_lookup(opk, path) : NULL;

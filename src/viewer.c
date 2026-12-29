@@ -283,7 +283,7 @@ static void extract_done(GObject *source, GAsyncResult *res, gpointer u)
 		return;
 	g_autofree char *dest = g_filename_display_name(j->other);
 	g_autofree char *msg = j->skipped ?
-		g_strdup_printf("Extracted to %s. Skipped %u special files.", dest, j->skipped) :
+		g_strdup_printf("Extracted to %s. Skipped %u links or special files.", dest, j->skipped) :
 		g_strdup_printf("Extracted to %s.", dest);
 	bar_show(v, GTK_MESSAGE_INFO, msg);
 }

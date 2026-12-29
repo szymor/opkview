@@ -2,4 +2,5 @@ Subset of squashfuse 0.6.6, https://github.com/vasi/squashfuse
 Release tarball SHA-256: acd45750d7bb9ca988861fab0c8bbc14f010e868a0306a5f6083cbff9b53ce33
 
 The sources are unmodified. Only the files needed for reading images are here;
-meson.build and this file were written for opkview.
+meson.build, meson_options.txt, windows/Windows.h, windows/win_decompress.c.inc and
+this file were written for opkview.

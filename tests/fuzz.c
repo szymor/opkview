@@ -2,17 +2,30 @@
  * fuzz SEED ROUNDS FILE...   Build with sanitizers to make it useful. */
 #include "info.h"
 
-#include <glib/gstdio.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static guint32 state = 1;
+
+static guint rnd(guint below)
+{
+	state ^= state << 13;
+	state ^= state >> 17;
+	state ^= state << 5;
+	return state % below;
+}
 
 int main(int argc, char **argv)
 {
 	int rounds = argc > 3 ? atoi(argv[2]) : 0;
 	guint opened = 0;
-	GRand *r = g_rand_new_with_seed(argc > 1 ? atoi(argv[1]) : 0);
-	g_autofree char *dir = g_dir_make_tmp("opkfuzz-XXXXXX", NULL);
-	g_autofree char *path = g_build_filename(dir, "f.opk", NULL);
+	state = argc > 1 ? atoi(argv[1]) * 2654435761u | 1 : 1;
+	char path[] = "/tmp/opkfuzz-XXXXXX", out[64];
+	close(mkstemp(path));
+	snprintf(out, sizeof out, "%s.new", path);
+	g_autoptr(GPtrArray) none = g_ptr_array_new();
 	GPtrArray *devices = devices_load();
 
 	for (int f = 3; f < argc; f++) {
@@ -21,14 +34,16 @@ int main(int argc, char **argv)
 		if (!g_file_get_contents(argv[f], &data, &len, NULL))
 			return 1;
 		for (int i = 0; i < rounds; i++) {
-			g_autofree char *m = g_memdup2(data, len);
-			for (int n = g_rand_int_range(r, 1, 6); n; n--) {
+			g_autofree char *m = g_malloc(len);
+			memcpy(m, data, len);
+			for (int n = 1 + rnd(5); n; n--) {
 				/* mostly the header and the tables at the end */
-				gsize at = g_rand_int_range(r, 0, 3) == 0 ? (gsize)g_rand_int_range(r, 0, 96) :
-					len - 1 - g_rand_int_range(r, 0, MIN(len, 2048));
-				m[at] = g_rand_boolean(r) ? (char)g_rand_int(r) : m[at] ^ (1 << g_rand_int_range(r, 0, 8));
+				gsize at = rnd(3) == 0 ? rnd(96) : len - 1 - rnd(MIN(len, 2048));
+				m[at] = rnd(2) ? (char)rnd(256) : m[at] ^ (1 << rnd(8));
 			}
-			g_file_set_contents(path, m, len, NULL);
+			FILE *o = fopen(path, "wb");
+			if (!o || fwrite(m, 1, len, o) != len || fclose(o))
+				return 1;
 			g_autoptr(OpkInfo) info = opk_info_load(path, NULL);
 			if (!info)
 				continue;
@@ -40,6 +55,8 @@ int main(int argc, char **argv)
 			for (guint d = 0; d < devices->len; d++)
 				g_ptr_array_unref(device_check(devices->pdata[d], info));
 			g_string_free(s, TRUE);
+			if (opk_content_size(info->opk) < 1 << 24 && rnd(4) == 0)
+				opk_repack(path, out, none, NULL, NULL);
 			GPtrArray *top = opk_root(info->opk)->children;
 			for (guint k = 0; k < top->len; k++) {
 				GBytes *b = opk_read(info->opk, top->pdata[k], 4 << 20, NULL);
@@ -49,10 +66,9 @@ int main(int argc, char **argv)
 		}
 		g_free(data);
 	}
-	g_unlink(path);
-	g_rmdir(dir);
+	unlink(path);
+	unlink(out);
 	g_ptr_array_unref(devices);
-	g_rand_free(r);
-	g_print("%u of %d damaged packages could still be opened\n", opened, rounds * (argc - 3));
+	printf("%u of %d damaged packages could still be opened\n", opened, rounds * (argc - 3));
 	return 0;
 }

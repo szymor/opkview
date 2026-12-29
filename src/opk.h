@@ -1,7 +1,6 @@
 /* Read access to OPK packages (squashfs images). */
 #pragma once
-#include <gio/gio.h>
-#include <sys/stat.h>
+#include "base.h"
 
 typedef struct Opk Opk;
 typedef struct OpkNode OpkNode;

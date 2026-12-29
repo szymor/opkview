@@ -1,2 +1,4 @@
-option('gui', type: 'feature', value: 'enabled',
-  description: 'Build the GTK viewer and the thumbnailer, not only opktool')
+option('gui', type: 'feature', value: 'auto',
+  description: 'Build the viewer (and the thumbnailer on Linux), not only opktool')
+option('glib', type: 'feature', value: 'auto',
+  description: 'Use GLib. The GTK viewer needs it; opktool can do without')

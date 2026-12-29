@@ -76,6 +76,11 @@ static void binary_changes(Opk *a, OpkNode *na, Opk *b, OpkNode *nb, GString *ou
 	opk_binary_free(y);
 }
 
+static int by_string(gconstpointer a, gconstpointer b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
 gboolean opk_diff(OpkInfo *a, OpkInfo *b, GString *out, GCancellable *cancel, GError **error)
 {
 	g_autoptr(GHashTable) ta = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -85,18 +90,22 @@ gboolean opk_diff(OpkInfo *a, OpkInfo *b, GString *out, GCancellable *cancel, GE
 	collect(opk_root(a->opk), ta);
 	collect(opk_root(b->opk), tb);
 
-	g_autoptr(GList) keys = g_hash_table_get_keys(ta);
+	g_autoptr(GPtrArray) keys = g_ptr_array_new();
 	GHashTableIter it;
 	gpointer key;
+	g_hash_table_iter_init(&it, ta);
+	while (g_hash_table_iter_next(&it, &key, NULL))
+		g_ptr_array_add(keys, key);
 	g_hash_table_iter_init(&it, tb);
 	while (g_hash_table_iter_next(&it, &key, NULL))
 		if (!g_hash_table_contains(ta, key))
-			keys = g_list_prepend(keys, key);
-	keys = g_list_sort(keys, (GCompareFunc)strcmp);
+			g_ptr_array_add(keys, key);
+	g_ptr_array_sort(keys, by_string);
 
-	for (GList *l = keys; l && !err; l = l->next) {
-		OpkNode *x = g_hash_table_lookup(ta, l->data), *y = g_hash_table_lookup(tb, l->data);
-		g_autofree char *path = g_filename_display_name(l->data);
+	for (guint i = 0; i < keys->len && !err; i++) {
+		const char *name = keys->pdata[i];
+		OpkNode *x = g_hash_table_lookup(ta, name), *y = g_hash_table_lookup(tb, name);
+		g_autofree char *path = g_filename_display_name(name);
 		if (!x || !y) {
 			OpkNode *n = x ? x : y;
 			g_autofree char *size = size_text(n->size);
