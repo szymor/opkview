@@ -42,13 +42,30 @@ FILE *plat_temp(const char *dest, char **tmp, GError **error)
 gboolean plat_replace(const char *tmp, const char *dest, GError **error)
 {
 	g_autofree wchar_t *a = glite_wide(tmp), *b = glite_wide(dest);
+	DWORD attr = GetFileAttributesW(b);
+	gboolean plain = attr != INVALID_FILE_ATTRIBUTES &&
+		!(attr & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY));
 	/* virus scanners like to hold new files for a moment */
 	for (int i = 0; i < 10; i++) {
 		if (MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
 			return TRUE;
-		if (GetLastError() != ERROR_SHARING_VIOLATION && GetLastError() != ERROR_ACCESS_DENIED)
-			break;
 		DWORD e = GetLastError();
+		if (!plain || (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED)) {
+			SetLastError(e);
+			break;
+		}
+		/* A package that is open here cannot be replaced, but it can be renamed.
+		 * Its windows go on with the old contents, and it goes away with them. */
+		g_autofree char *aside = g_strconcat(tmp, ".old", NULL);
+		g_autofree wchar_t *c = glite_wide(aside);
+		if (MoveFileExW(b, c, 0)) {
+			if (MoveFileExW(a, b, MOVEFILE_WRITE_THROUGH)) {
+				DeleteFileW(c);
+				return TRUE;
+			}
+			e = GetLastError();
+			MoveFileExW(c, b, 0);
+		}
 		Sleep(50);
 		SetLastError(e);
 	}

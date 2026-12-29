@@ -21,3 +21,12 @@ if gtk.found()
   thumbnailer = executable('opkview-thumbnailer', 'thumbnailer.c',
     dependencies: [core_dep, dependency('gdk-pixbuf-2.0')], install: true)
 endif
+
+if windows and get_option('gui').allowed()
+  resources = import('windows').compile_resources('win/opkview.rc',
+    depend_files: ['win/opkview.ico', 'win/opkview.manifest', 'win/resource.h'])
+  executable('opkview', 'win/main.c', 'win/util.c', 'win/viewer.c', 'win/library.c', 'win/edit.c', resources,
+    dependencies: [core_dep] + [cc.find_library('comctl32'), cc.find_library('gdi32'), cc.find_library('msimg32'),
+      cc.find_library('ole32'), cc.find_library('uuid'), cc.find_library('windowscodecs')],
+    link_args: ['-municode', '-static'], win_subsystem: 'windows', install: true)
+endif

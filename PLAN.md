@@ -59,8 +59,9 @@ Goal: a native Win32 app next to the GTK one, sharing the C core. One `.exe` wit
 
 ## Left out on Windows
 
-Dark mode, thumbnails in Explorer, an installer and file associations, a size column in the
-file tree. Links are extracted as copies, because creating links needs special rights.
+Dark mode, thumbnails in Explorer, an installer and file associations. The file tree shows sizes
+after the names instead of in a column, messages appear in the status bar instead of a bar on top.
+Links are extracted as copies, because creating links needs special rights.
 
 ## Steps
 
@@ -68,7 +69,7 @@ file tree. Links are extracted as copies, because creating links needs special r
 - [x] Previews and editing rules moved into the core
 - [x] `glite` and the platform layer
 - [x] `opktool.exe`, passing the tests
-- [ ] Win32 viewer: file tree, previews, compatibility, problems, extraction, drag and drop
-- [ ] Win32 comparison, editing and library windows
+- [x] Win32 viewer: file tree, previews, compatibility, problems, extraction, drag and drop
+- [x] Win32 comparison, editing and library windows
 - [ ] CI builds and tests both systems and publishes them in one release
 - [ ] Readme

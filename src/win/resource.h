@@ -1,0 +1,12 @@
+#define ID_ICON 1
+#define ID_MENU 1
+#define ID_ACCEL 1
+#define CMD_OPEN 100
+#define CMD_LIBRARY 101
+#define CMD_CLOSE 102
+#define CMD_QUIT 103
+#define CMD_EXTRACT_ALL 104
+#define CMD_EXTRACT 105
+#define CMD_COMPARE 106
+#define CMD_EDIT 107
+#define CMD_ABOUT 108
