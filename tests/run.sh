@@ -107,6 +107,28 @@ cmp -s "$G" "$W/keep.opk"; ok "failed change leaves the file" 0 $?
 ok "no temporary files" 0 "$(ls "$W" | grep -c 'opk\.')"
 "$T" pack "$P" "$W/packed.opk"; ok pack 0 $?; "$T" diff "$G" "$W/packed.opk" >/dev/null; ok "pack contents" 0 $?
 
+# --- our own writer, read by other programs ---
+Q="$W/many"; mkdir -p "$Q/dir with ąę" "$Q/ro" "$Q/none"; chmod 555 "$Q/ro"
+i=0; while [ $i -lt 700 ]; do echo "file $i" > "$Q/dir with ąę/$(printf 'a_rather_long_name_for_a_file_%04d.txt' $i)"; i=$((i+1)); done
+i=0; while [ $i -lt 4200 ]; do : > "$Q/none/empty_file_number_$i"; i=$((i+1)); done
+head -c 131072 /dev/urandom > "$Q/exact"; head -c 131073 "$P/data/sub/big.bin" > "$Q/oneover"; head -c 131071 /dev/zero > "$Q/zeros"
+chmod 700 "$Q/exact"; ln -s ../nowhere "$Q/dangling"; truncate -s 5000000 "$Q/sparse"; printf x >> "$Q/sparse"
+for c in gzip lzo xz lz4 zstd; do
+	"$T" pack --comp $c "$Q" "$W/w-$c.opk"; ok "write $c" 0 $?
+	r=$(unsquashfs -q -n -d "$W/u-$c" "$W/w-$c.opk" 2>&1 >/dev/null); ok "unsquashfs $c" "" "$r"
+	r=$(diff -r --no-dereference "$Q" "$W/u-$c" 2>&1); ok "unsquashfs contents $c" "" "$r"
+	(cd "$Q" && find . -printf '%P %m %l %s %Ts\n' | sed 's/ 4096 \| [0-9]* \([0-9]*\)$/ \1/' | sort) > "$W/l1"
+	(cd "$W/u-$c" && find . -printf '%P %m %l %s %Ts\n' | sed 's/ 4096 \| [0-9]* \([0-9]*\)$/ \1/' | sort) > "$W/l2"
+	cmp -s "$W/l1" "$W/l2"; ok "modes and times $c" 0 $?
+	r=$(unsquashfs -s "$W/w-$c.opk" | grep -c "^Compression $c"); ok "header $c" 1 "$r"
+	"$T" set "$W/$c.opk" -o "$W/s-$c.opk" Version=3; ok "repack $c" 0 $?
+	has "repack keeps $c" "$c, 128" "$("$T" info "$W/s-$c.opk")"
+done
+sq "$W/ref.opk" "$Q"
+r=$(( $(stat -c %s "$W/w-gzip.opk") * 100 / $(stat -c %s "$W/ref.opk") )); [ $r -lt 105 ]; ok "size close to mksquashfs ($r%)" 0 $?
+mkdir "$W/nil"; "$T" pack "$W/nil" "$W/nil.opk"; ok "empty package" 0 $?; ok "empty listing" "" "$("$T" list "$W/nil.opk")"
+"$T" pack "$P" "$P/inside.opk" 2>/dev/null; ok "not into itself" 2 $?
+
 # --- folders ---
 mkdir -p "$W/lib/deep"; cp "$G" "$W/lib/a.opk"; cp "$G" "$W/lib/deep/b.OPK"; cp "$W/lzo.opk" "$W/lib/c.opk"; cp "$W/r2.opk" "$W/lib"; echo no > "$W/lib/broken.opk"
 r=$("$T" scan "$W/lib"); ok scan 0 $?; has "broken listed" 'Not an OPK' "$r"

@@ -1,10 +1,8 @@
 #include "info.h"
+#include "plat.h"
+#include "write.h"
 
-#include <errno.h>
-#include <fcntl.h>
-#include <glib/gstdio.h>
 #include <string.h>
-#include <unistd.h>
 
 OpkEdit *opk_edit_new(const char *path, GBytes *data)
 {
@@ -24,240 +22,291 @@ void opk_edit_free(OpkEdit *e)
 	g_free(e);
 }
 
-static void remove_tree(int parent, const char *name)
+/* --- where file contents come from --- */
+
+static gboolean read_package(NewNode *n, void *buf, gsize len, guint64 offset, GError **error)
 {
-	if (unlinkat(parent, name, 0) == 0 || (errno != EISDIR && errno != EPERM))
-		return;
-	/* folders in the package may be read-only */
-	fchmodat(parent, name, 0700, 0);
-	int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-	if (fd < 0)
-		return;
-	g_autofree char *self = g_strdup_printf("/proc/self/fd/%d", fd);
-	GDir *d = g_dir_open(self, 0, NULL);
-	const char *child;
-	while (d && (child = g_dir_read_name(d)))
-		remove_tree(fd, child);
-	if (d)
-		g_dir_close(d);
-	close(fd);
-	unlinkat(parent, name, AT_REMOVEDIR);
+	gssize got = opk_pread(n->owner, n->data, buf, len, offset, error);
+	if (got >= 0 && got != (gssize)len)
+		g_set_error(error, OPK_ERROR, OPK_ERROR_READ, "Cannot read %s", n->name);
+	return got == (gssize)len;
 }
 
-static gboolean run_mksquashfs(const char *dir, const char *out, const char *comp, guint block,
-	GCancellable *cancel, GError **error)
+static gboolean read_bytes(NewNode *n, void *buf, gsize len, guint64 offset, GError **error)
 {
-	g_autofree char *bs = g_strdup_printf("%u", block ? block : 131072);
-	const char *argv[] = { "mksquashfs", dir, out, "-noappend", "-all-root", "-no-xattrs",
-		"-no-progress", "-comp", comp, "-b", bs, NULL };
-	g_autoptr(GSubprocess) p = g_subprocess_newv(argv,
-		G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_PIPE, error);
-	g_autofree char *msg = NULL;
-	if (!p) {
-		if (error && g_error_matches(*error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT)) {
-			g_clear_error(error);
-			g_set_error_literal(error, OPK_ERROR, OPK_ERROR_PACK,
-				"mksquashfs was not found. Install squashfs-tools to write packages.");
-		}
-		return FALSE;
-	}
-	if (!g_subprocess_communicate_utf8(p, NULL, cancel, NULL, &msg, error)) {
-		g_subprocess_force_exit(p);
-		g_subprocess_wait(p, NULL, NULL);
-		return FALSE;
-	}
-	if (!g_subprocess_get_successful(p)) {
-		g_set_error(error, OPK_ERROR, OPK_ERROR_PACK, "mksquashfs failed: %s",
-			msg && *g_strstrip(msg) ? msg : "unknown reason");
-		return FALSE;
-	}
+	memcpy(buf, (const char *)g_bytes_get_data(n->data, NULL) + offset, len);
 	return TRUE;
 }
 
-static OpkEdit *find_edit(GPtrArray *edits, const char *path)
+/* data is the path; owner keeps the file open until the last byte was read */
+static gboolean read_disk(NewNode *n, void *buf, gsize len, guint64 offset, GError **error)
 {
-	for (guint i = 0; edits && i < edits->len; i++) {
-		OpkEdit *e = edits->pdata[i];
-		if (!strcmp(e->path, path))
-			return e;
+	if (!offset)
+		n->owner = plat_open(n->data, "rb");
+	FILE *f = n->owner;
+	gboolean ok = f && fread(buf, 1, len, f) == len;
+	if (f && (!ok || offset + len == n->size)) {
+		/* a file that grew meanwhile would be cut */
+		ok = ok && fgetc(f) == EOF;
+		fclose(f);
+		n->owner = NULL;
+	}
+	if (!ok) {
+		g_autofree char *shown = g_filename_display_name(n->data);
+		g_set_error(error, OPK_ERROR, OPK_ERROR_READ, "Cannot read %s, or it is changing", shown);
+	}
+	return ok;
+}
+
+/* --- building the new tree --- */
+
+static NewNode *copy_tree(Opk *opk, OpkNode *n, GError **error)
+{
+	if (!n->children && !n->target && !S_ISREG(n->mode)) {
+		g_autofree char *path = node_display_path(n);
+		g_set_error(error, OPK_ERROR, OPK_ERROR_PACK, "%s is a device or another special file", path);
+		return NULL;
+	}
+	NewNode *c = new_node(n->name, n->mode, n->mtime);
+	c->size = n->size;
+	c->target = g_strdup(n->target);
+	c->read = read_package;
+	c->owner = opk;
+	c->data = n;
+	for (guint i = 0; n->children && i < n->children->len; i++) {
+		NewNode *k = copy_tree(opk, n->children->pdata[i], error);
+		if (!k) {
+			new_node_free(c);
+			return NULL;
+		}
+		g_ptr_array_add(c->children, k);
+	}
+	return c;
+}
+
+static NewNode *child(NewNode *dir, const char *name, guint *index)
+{
+	for (guint i = 0; dir->children && i < dir->children->len; i++) {
+		NewNode *c = dir->children->pdata[i];
+		if (!strcmp(c->name, name)) {
+			if (index)
+				*index = i;
+			return c;
+		}
 	}
 	return NULL;
 }
 
-static guint count(OpkNode *n)
+/* Finds the folder that will hold path, going through links like the package does. */
+static NewNode *edit_folder(NewNode *root, Opk *opk, const char *path, char **name)
 {
-	guint c = 1;
-	for (guint i = 0; n->children && i < n->children->len; i++)
-		c += count(n->children->pdata[i]);
-	return c;
+	g_auto(GStrv) parts = g_strsplit(path, "/", -1);
+	guint n = g_strv_length(parts);
+	if (g_strv_contains((const char *const *)parts, "..") || g_strv_contains((const char *const *)parts, ".") ||
+	    g_strv_contains((const char *const *)parts, ""))
+		return NULL;
+	*name = g_strdup(parts[n - 1]);
+	g_autofree char *up = g_strndup(path, n > 1 ? strlen(path) - strlen(*name) - 1 : 0);
+	OpkNode *dir = opk_lookup(opk, up);
+	if (!dir || !dir->children)
+		return NULL;
+	g_autofree char *real = opk_node_path(dir);
+	g_auto(GStrv) steps = g_strsplit(real, "/", -1);
+	for (char **s = steps; root && *s && **s; s++)
+		root = child(root, *s, NULL);
+	return root;
 }
 
-/* mksquashfs only warns about files it cannot read, so compare the result. */
-static gboolean verify(Opk *old, OpkNode *dir, Opk *new, GPtrArray *edits,
-	guint *seen, GCancellable *cancel, GError **error)
+static gboolean apply(NewNode *root, Opk *opk, OpkEdit *e, GError **error)
 {
-	for (guint i = 0; i < dir->children->len; i++) {
-		OpkNode *a = dir->children->pdata[i];
-		g_autofree char *path = opk_node_path(a);
-		if (find_edit(edits, path))
-			continue;
-		/* not opk_lookup(path): that would follow a link */
-		g_autofree char *up = opk_node_path(dir);
-		OpkNode *updir = opk_lookup(new, up), *b = NULL;
-		for (guint j = 0; updir && updir->children && j < updir->children->len; j++)
-			if (!strcmp(((OpkNode *)updir->children->pdata[j])->name, a->name))
-				b = updir->children->pdata[j];
-		gboolean ok = b && (a->mode & ~07000) == (b->mode & ~07000) && !g_strcmp0(a->target, b->target);
-		if (ok && S_ISREG(a->mode)) {
-			GError *err = NULL;
-			ok = opk_same_content(old, a, new, b, cancel, &err);
-			if (err) {
-				g_propagate_error(error, err);
-				return FALSE;
-			}
-		}
-		if (!ok) {
-			g_autofree char *shown = g_filename_display_name(path);
-			g_set_error(error, OPK_ERROR, OPK_ERROR_PACK,
-				"The new package does not match: %s differs. Nothing was changed.", shown);
+	g_autofree char *name = NULL;
+	NewNode *dir = edit_folder(root, opk, e->path, &name), *old;
+	guint i;
+	mode_t mode = S_IFREG | 0644;
+	if (!dir) {
+		g_set_error(error, OPK_ERROR, OPK_ERROR_ARG, "There is no folder for %s in the package", e->path);
+		return FALSE;
+	}
+	if ((old = child(dir, name, &i))) {
+		if (old->children) {
+			g_set_error(error, OPK_ERROR, OPK_ERROR_ARG, "%s is a folder", e->path);
 			return FALSE;
 		}
-		++*seen;
-		if (a->children && !verify(old, a, new, edits, seen, cancel, error))
-			return FALSE;
+		if (S_ISREG(old->mode))
+			mode = old->mode;
+		g_ptr_array_remove_index(dir->children, i);
+	}
+	if (e->data) {
+		NewNode *n = new_node(name, mode, g_get_real_time() / G_USEC_PER_SEC);
+		n->size = g_bytes_get_size(e->data);
+		n->read = read_bytes;
+		n->data = g_bytes_ref(e->data);
+		n->free_data = (GDestroyNotify)g_bytes_unref;
+		g_ptr_array_add(dir->children, n);
 	}
 	return TRUE;
 }
 
-static gboolean apply(const char *root, Opk *opk, OpkEdit *e, GError **error)
+static NewNode *load_folder(const char *path, const char *name, int depth, GCancellable *cancel, GError **error)
 {
-	g_autofree char *full = g_build_filename(root, e->path, NULL);
-	g_autofree char *name = g_path_get_basename(e->path);
-	g_autofree char *up = g_path_get_dirname(e->path);
-	OpkNode *dir = opk_lookup(opk, up), *old = NULL;
-	g_auto(GStrv) parts = g_strsplit(e->path, "/", -1);
-	if (*e->path == '/' || g_strv_contains((const char *const *)parts, "..") || !dir || !dir->children) {
-		g_set_error(error, OPK_ERROR, OPK_ERROR_ARG, "There is no folder for %s in the package", e->path);
-		return FALSE;
+	PlatStat st;
+	g_autofree char *shown = g_filename_display_name(path);
+	if (g_cancellable_set_error_if_cancelled(cancel, error))
+		return NULL;
+	if (depth > 60 || !plat_stat(path, &st)) {
+		g_set_error(error, OPK_ERROR, OPK_ERROR_READ, "Cannot read %s", shown);
+		return NULL;
 	}
-	/* the real folder, in case the path went through a link */
-	g_autofree char *real = opk_node_path(dir);
-	g_free(full);
-	full = g_build_filename(root, real, name, NULL);
-	for (guint i = 0; i < dir->children->len; i++)
-		if (!strcmp(((OpkNode *)dir->children->pdata[i])->name, name))
-			old = dir->children->pdata[i];
-
-	g_autofree char *folder = g_path_get_dirname(full);
-	g_chmod(folder, 0700);
-	gboolean ok = TRUE;
-	if (g_unlink(full) < 0 && errno != ENOENT) {
-		g_set_error(error, OPK_ERROR, OPK_ERROR_PACK, "Cannot replace %s: %s", e->path, g_strerror(errno));
-		ok = FALSE;
-	} else if (e->data) {
-		gsize len;
-		const char *p = g_bytes_get_data(e->data, &len);
-		ok = g_file_set_contents(full, p ? p : "", len, error);
-		g_chmod(full, old && S_ISREG(old->mode) ? old->mode & 0777 : 0644);
+	if (!S_ISDIR(st.mode) && !S_ISREG(st.mode) && !S_ISLNK(st.mode)) {
+		g_set_error(error, OPK_ERROR, OPK_ERROR_PACK, "%s is a device or another special file", shown);
+		return NULL;
 	}
-	g_chmod(folder, dir->parent ? dir->mode & 0777 : 0755);
-	return ok;
+	NewNode *n = new_node(name, st.mode, st.mtime);
+	n->target = st.target;
+	n->size = S_ISREG(st.mode) ? st.size : 0;
+	if (S_ISREG(st.mode)) {
+		n->read = read_disk;
+		n->data = g_strdup(path);
+		n->free_data = g_free;
+	}
+	if (S_ISDIR(st.mode)) {
+		GDir *d = g_dir_open(path, 0, error);
+		const char *c;
+		while (d && (c = g_dir_read_name(d))) {
+			g_autofree char *sub = g_build_filename(path, c, NULL);
+			NewNode *k = load_folder(sub, c, depth + 1, cancel, error);
+			if (!k) {
+				g_dir_close(d);
+				d = NULL;
+				break;
+			}
+			g_ptr_array_add(n->children, k);
+		}
+		if (!d) {
+			new_node_free(n);
+			return NULL;
+		}
+		g_dir_close(d);
+	}
+	return n;
 }
 
-/* A new file next to dest, so that it can be renamed over it. */
-static char *temp_beside(const char *dest, GError **error)
+/* --- checking the result --- */
+
+static gboolean differs(GError **error, const char *path)
 {
-	char *tmp = g_strconcat(dest, ".XXXXXX", NULL);
-	int fd = g_mkstemp_full(tmp, O_RDWR | O_CLOEXEC, 0600);
-	if (fd < 0) {
-		g_set_error(error, OPK_ERROR, OPK_ERROR_PACK, "Cannot write to %s: %s", dest, g_strerror(errno));
+	g_autofree char *shown = g_filename_display_name(path);
+	if (error && !*error)
+		g_set_error(error, OPK_ERROR, OPK_ERROR_PACK,
+			"The new package does not match: %s differs. Nothing was changed.", *shown ? shown : "the top folder");
+	return FALSE;
+}
+
+/* Reads the new package back and compares it with what should be in it. */
+static gboolean verify(NewNode *want, Opk *opk, OpkNode *got, GCancellable *cancel, GError **error)
+{
+	g_autofree char *path = opk_node_path(got);
+	if (want->mode != got->mode || g_strcmp0(want->target, got->target) || want->size != got->size ||
+	    want->mtime != got->mtime || (want->children ? want->children->len : 0) != (got->children ? got->children->len : 0))
+		return differs(error, path);
+	if (want->children) {
+		/* both are sorted by name */
+		for (guint i = 0; i < want->children->len; i++) {
+			NewNode *w = want->children->pdata[i];
+			OpkNode *g = got->children->pdata[i];
+			if (strcmp(w->name, g->name))
+				return differs(error, path);
+			if (!verify(w, opk, g, cancel, error))
+				return FALSE;
+		}
+	} else if (want->size) {
+		const gsize chunk = 128 * 1024;
+		g_autofree char *a = g_malloc(chunk), *b = g_malloc(chunk);
+		for (guint64 at = 0; at < want->size; at += chunk) {
+			gsize len = MIN(chunk, want->size - at);
+			if (g_cancellable_set_error_if_cancelled(cancel, error) || !want->read(want, a, len, at, error))
+				return FALSE;
+			if (opk_pread(opk, got, b, len, at, error) != (gssize)len || memcmp(a, b, len))
+				return differs(error, path);
+		}
+	}
+	return TRUE;
+}
+
+/* Writes the tree next to dest. Returns the name of the checked file. */
+static char *write_checked(NewNode *root, const char *dest, const char *comp, guint block,
+	GCancellable *cancel, GError **error)
+{
+	char *tmp = NULL;
+	FILE *f = plat_temp(dest, &tmp, error);
+	if (!f)
+		return NULL;
+	gboolean ok = image_write(root, f, comp, block, cancel, error);
+	if (fclose(f) && ok) {
+		g_set_error_literal(error, OPK_ERROR, OPK_ERROR_PACK, "Cannot write the package: the disk may be full");
+		ok = FALSE;
+	}
+	if (ok) {
+		g_autoptr(Opk) check = opk_open(tmp, error);
+		ok = check && verify(root, check, opk_root(check), cancel, error);
+	}
+	if (!ok) {
+		plat_remove(tmp);
 		g_free(tmp);
 		return NULL;
 	}
-	close(fd);
 	return tmp;
 }
 
 static gboolean finish(char *tmp, const char *dest, GError **error)
 {
-	GStatBuf st;
-	mode_t mode = 0644;
-	/* writing through a link must not replace the link itself */
-	g_autofree char *real = realpath(dest, NULL);
-	if (g_stat(dest, &st) == 0)
-		mode = st.st_mode & 0777;
-	g_chmod(tmp, mode);
-	if (g_rename(tmp, real ? real : dest) < 0) {
-		g_set_error(error, OPK_ERROR, OPK_ERROR_PACK, "Cannot write %s: %s", dest, g_strerror(errno));
-		return FALSE;
-	}
-	return TRUE;
+	gboolean ok = tmp && plat_replace(tmp, dest, error);
+	if (tmp && !ok)
+		plat_remove(tmp);
+	g_free(tmp);
+	return ok;
 }
 
 gboolean opk_pack(const char *dir, const char *dest, const char *comp, guint block,
 	GCancellable *cancel, GError **error)
 {
-	g_autofree char *full = g_canonicalize_filename(dir, NULL);
-	g_autofree char *out = g_canonicalize_filename(dest, NULL);
-	g_autofree char *inside = g_strconcat(full, "/", NULL);
+	g_autofree char *full = plat_absolute(dir);
+	g_autofree char *out = plat_absolute(dest);
 	if (!g_file_test(full, G_FILE_TEST_IS_DIR)) {
 		g_set_error(error, OPK_ERROR, OPK_ERROR_ARG, "%s is not a folder", dir);
 		return FALSE;
 	}
-	if (g_str_has_prefix(out, inside)) {
+	if (plat_is_inside(out, full)) {
 		g_set_error_literal(error, OPK_ERROR, OPK_ERROR_ARG,
 			"The new package cannot be inside the folder being packed");
 		return FALSE;
 	}
-	g_autofree char *tmp = temp_beside(out, error);
-	if (!tmp)
+	NewNode *root = load_folder(full, "", 0, cancel, error);
+	if (!root)
 		return FALSE;
-	gboolean ok = run_mksquashfs(full, tmp, comp ? comp : "gzip", block, cancel, error);
-	if (ok) {
-		g_autoptr(Opk) check = opk_open(tmp, error);
-		ok = check && finish(tmp, out, error);
-	}
-	if (!ok)
-		g_unlink(tmp);
-	return ok;
+	char *tmp = write_checked(root, out, comp ? comp : "gzip", block, cancel, error);
+	new_node_free(root);
+	return finish(tmp, out, error);
 }
 
 gboolean opk_repack(const char *src, const char *dest, GPtrArray *edits,
 	GCancellable *cancel, GError **error)
 {
-	g_autoptr(Opk) old = opk_open(src, error);
+	Opk *old = opk_open(src, error);
 	if (!old)
 		return FALSE;
-	g_autofree char *out = g_canonicalize_filename(dest, NULL);
-	g_autofree char *work = g_dir_make_tmp("opkview-XXXXXX", error);
-	if (!work)
-		return FALSE;
-	g_autofree char *tmp = temp_beside(out, error);
-	/* squashfs-tools cannot write the old LZMA format by default */
+	g_autofree char *out = plat_absolute(dest);
 	const char *comp = opk_compression(old);
-	if (!strcmp(comp, "lzma"))
-		comp = "xz";
-
-	gboolean ok = tmp && opk_extract(old, opk_root(old), work, OPK_EXTRACT_STRICT, NULL, cancel, error);
-	g_chmod(work, (opk_root(old)->mode & 0777) | 0700);
+	NewNode *root = copy_tree(old, opk_root(old), error);
+	gboolean ok = root != NULL;
+	char *tmp = NULL;
 	for (guint i = 0; ok && i < edits->len; i++)
-		ok = apply(work, old, edits->pdata[i], error);
-	ok = ok && run_mksquashfs(work, tmp, comp, opk_block_size(old), cancel, error);
-	if (ok) {
-		g_autoptr(Opk) new = opk_open(tmp, error);
-		guint seen = 1, extra = 0;
-		ok = new && verify(old, opk_root(old), new, edits, &seen, cancel, error);
-		for (guint i = 0; ok && i < edits->len; i++)
-			extra += ((OpkEdit *)edits->pdata[i])->data != NULL;
-		if (ok && count(opk_root(new)) != seen + extra) {
-			g_set_error_literal(error, OPK_ERROR, OPK_ERROR_PACK,
-				"The new package does not match the old one. Nothing was changed.");
-			ok = FALSE;
-		}
-	}
-	ok = ok && finish(tmp, out, error);
-	if (!ok && tmp)
-		g_unlink(tmp);
-	remove_tree(AT_FDCWD, work);
-	return ok;
+		ok = apply(root, old, edits->pdata[i], error);
+	if (ok)
+		tmp = write_checked(root, out, image_can_compress(comp) ? comp : "gzip",
+			opk_block_size(old), cancel, error);
+	new_node_free(root);
+	/* close it before it is replaced: Windows insists */
+	opk_close(old);
+	return finish(tmp, out, error);
 }

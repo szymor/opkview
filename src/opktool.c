@@ -28,7 +28,7 @@ static const char usage[] =
 	"  scan [--json] [--find WORDS] [--duplicates] DIR\n"
 	"                                   list the packages below a folder\n"
 	"\n"
-	"extract -f replaces existing files. set, put and pack need mksquashfs.\n"
+	"extract -f replaces existing files.\n"
 	"Exit status: 0 fine, 1 problems or differences found, 2 failure.\n";
 
 static int fail(const char *what, GError *err)

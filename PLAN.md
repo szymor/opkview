@@ -64,7 +64,7 @@ file tree. Links are extracted as copies, because creating links needs special r
 
 ## Steps
 
-- [ ] Own squashfs writer, used on Linux as well
+- [x] Own squashfs writer, used on Linux as well
 - [ ] Previews and editing rules moved into the core
 - [ ] `glite` and the platform layer
 - [ ] `opktool.exe`, passing the tests
