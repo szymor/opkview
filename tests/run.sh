@@ -1,7 +1,7 @@
 #!/bin/sh
-# Usage: run.sh OPKTOOL TINY_ELF_MAKER. Needs mksquashfs; exits with 77 (skipped) without it.
+# Usage: run.sh OPKTOOL MKELF [THUMBNAILER]. Needs mksquashfs; exits with 77 (skipped) without it.
 command -v mksquashfs >/dev/null || exit 77
-T=$1; MKELF=$2
+T=$1; MKELF=$2; THUMB=$3
 W=$(mktemp -d) || exit 1
 trap 'chmod -R u+rwx "$W"; rm -rf "$W"' EXIT
 export HOME="$W/home" XDG_CONFIG_HOME="$W/config" LC_ALL=C.UTF-8
@@ -126,6 +126,18 @@ ok "link target untouched" "" "$(ls "$W/target")"
 head -c 3000 "$G" > "$W/cut.opk"; "$T" info "$W/cut.opk" >/dev/null 2>&1; ok truncated 2 $?
 "$T" info "$W/nothing.opk" 2>/dev/null; ok "missing file" 2 $?
 "$T" info "$W" 2>/dev/null; ok "a folder" 2 $?
+
+# --- thumbnails ---
+if [ -n "$THUMB" ]; then
+	"$THUMB" 128 "$W/evil.opk" "$W/t.png"; ok "thumbnail without an icon" 1 $?
+	"$THUMB" 128 "$G" "$W/t.png"; ok "thumbnail of a damaged icon" 1 $?
+	[ -e "$W/t.png" ]; ok "no output on failure" 1 $?
+	# a valid 1x1 PNG
+	printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' | base64 -d > "$W/icon.png"
+	"$T" put "$G" -o "$W/icon.opk" icon.png="$W/icon.png"
+	"$THUMB" 64 "$W/icon.opk" "$W/t.png"; ok thumbnail 0 $?
+	ok "thumbnail size" 0000004000000040 "$(od -An -tx1 -j16 -N8 "$W/t.png" | tr -d ' ')"
+fi
 
 echo "$n checks, $fails failed"
 [ $fails = 0 ]

@@ -30,7 +30,7 @@ All work happens on `master`, one commit per step.
 - [x] Folder scan with search and duplicate detection: `opktool scan`
 - [x] GTK viewer: file tree, previews, extraction, drag and drop, several windows
 - [x] GTK viewer: compatibility, problems, comparison, editing, library window
-- [ ] Desktop integration: launcher, MIME type, thumbnailer
+- [x] Desktop integration: launcher, MIME type, thumbnailer
 - [x] Automated tests, including damaged and hostile packages
 - [ ] Remove the Python version, update the readme
 

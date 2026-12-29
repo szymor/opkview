@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tiny OPK Viewer
+Comment=View OpenDingux and RetroFW packages
+Exec=opkview %F
+Icon=package-x-generic
+Categories=Utility;Archiving;
+MimeType=application/x-opk;
+Keywords=opk;squashfs;OpenDingux;RetroFW;

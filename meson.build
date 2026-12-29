@@ -16,4 +16,7 @@ glib = dependency('gio-unix-2.0', version: '>=2.58')
 squashfuse = subproject('squashfuse').get_variable('squashfuse_dep')
 
 subdir('src')
+if gtk.found()
+  subdir('data')
+endif
 subdir('tests')

@@ -1,5 +1,5 @@
 /* Damages packages at random and does everything with them that the programs do.
- * fuzz ROUNDS FILE...   Build with sanitizers to make it useful. */
+ * fuzz SEED ROUNDS FILE...   Build with sanitizers to make it useful. */
 #include "info.h"
 
 #include <glib/gstdio.h>
@@ -8,14 +8,14 @@
 
 int main(int argc, char **argv)
 {
-	int rounds = atoi(argv[1]);
+	int rounds = argc > 3 ? atoi(argv[2]) : 0;
 	guint opened = 0;
-	GRand *r = g_rand_new_with_seed(1);
+	GRand *r = g_rand_new_with_seed(argc > 1 ? atoi(argv[1]) : 0);
 	g_autofree char *dir = g_dir_make_tmp("opkfuzz-XXXXXX", NULL);
 	g_autofree char *path = g_build_filename(dir, "f.opk", NULL);
 	GPtrArray *devices = devices_load();
 
-	for (int f = 2; f < argc; f++) {
+	for (int f = 3; f < argc; f++) {
 		char *data;
 		gsize len;
 		if (!g_file_get_contents(argv[f], &data, &len, NULL))
@@ -53,6 +53,6 @@ int main(int argc, char **argv)
 	g_rmdir(dir);
 	g_ptr_array_unref(devices);
 	g_rand_free(r);
-	g_print("%u of %d damaged packages could still be opened\n", opened, rounds * (argc - 2));
+	g_print("%u of %d damaged packages could still be opened\n", opened, rounds * (argc - 3));
 	return 0;
 }

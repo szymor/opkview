@@ -10,4 +10,6 @@ gtk = dependency('gtk+-3.0', version: '>=3.22', required: get_option('gui'))
 if gtk.found()
   executable('opkview', 'main.c', 'viewer.c', 'edit.c', 'library_window.c', 'gui_util.c',
     dependencies: [core_dep, gtk], install: true)
+  thumbnailer = executable('opkview-thumbnailer', 'thumbnailer.c',
+    dependencies: [core_dep, dependency('gdk-pixbuf-2.0')], install: true)
 endif
