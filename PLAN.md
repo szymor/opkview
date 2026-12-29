@@ -14,7 +14,7 @@ All work happens on `master`, one commit per step.
   - `opkview-thumbnailer`: icons for file managers
 - `.desktop` files are read by a small tolerant parser instead of `GKeyFile`:
   real packages contain malformed lines, and edits must keep the other lines intact.
-- Repacking calls `mksquashfs` (squashfs-tools), an optional runtime dependency.
+- Packages were first written with `mksquashfs`; the Windows port replaced that, see below.
 - Device profiles come from the OpenDingux and RetroFW buildroot configurations.
   Users can add their own.
 
@@ -71,5 +71,5 @@ Links are extracted as copies, because creating links needs special rights.
 - [x] `opktool.exe`, passing the tests
 - [x] Win32 viewer: file tree, previews, compatibility, problems, extraction, drag and drop
 - [x] Win32 comparison, editing and library windows
-- [ ] CI builds and tests both systems and publishes them in one release
-- [ ] Readme
+- [x] CI builds and tests both systems and publishes them in one release
+- [x] Readme

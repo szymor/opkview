@@ -19,14 +19,16 @@ if gh release view "$tag" >/dev/null 2>&1; then
 fi
 
 file=$(basename dist/*.tar.gz)
+zip=$(basename dist/*.zip)
+[ -f "dist/$file" ] && [ -f "dist/$zip" ]
 cat > notes.md <<END
 Built from $commit. All tests passed.
 
-Install on 64-bit Linux with GTK 3 (Ubuntu 24.04 or newer, or similar):
+**Windows** (64-bit, 10 or newer): unpack \`$zip\` and start \`opkview.exe\`. Nothing to install.
+
+**Linux** (64-bit, with GTK 3, Ubuntu 24.04 or newer or similar):
 
     sudo tar -xzf $file -C /usr/local --strip-components=1 --no-overwrite-dir
-
-Writing packages also needs squashfs-tools.
 END
 gh release create "$tag" dist/* --target "$commit" --latest \
 	--title "Tiny OPK Viewer, build $number" --notes-file notes.md

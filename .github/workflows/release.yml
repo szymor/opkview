@@ -10,10 +10,10 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -38,6 +38,104 @@ jobs:
 
       - name: Package
         run: .github/scripts/package.sh build "$GITHUB_RUN_NUMBER"
+
+      - name: Make samples for the Windows build
+        run: |
+          meson compile -C build mkelf
+          tests/samples.sh build/src/opktool build/tests/mkelf samples
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-linux
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: samples
+          path: samples/
+          if-no-files-found: error
+          retention-days: 5
+
+  windows:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      # leave arguments such as a=b/c alone
+      MSYS2_ARG_CONV_EXCL: '*'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            diffutils
+            zip
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-lzo2
+            mingw-w64-ucrt-x86_64-xz
+            mingw-w64-ucrt-x86_64-lz4
+            mingw-w64-ucrt-x86_64-zstd
+
+      - name: Build
+        run: |
+          meson setup build
+          meson compile -C build
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: samples
+          path: samples
+
+      - name: Test opktool
+        run: |
+          cd samples
+          WINDOWS=1 ../tests/parity.sh ../build/src/opktool.exe
+
+      - name: Test the viewer
+        shell: pwsh
+        run: .github/scripts/try-viewer.ps1 build\src\opkview.exe samples\gzip.opk
+
+      - name: Package
+        run: .github/scripts/package-windows.sh build "$GITHUB_RUN_NUMBER"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5
+
+  # Only when both systems passed.
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
 
       - name: Publish and remove older builds
         env:
