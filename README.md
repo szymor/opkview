@@ -17,6 +17,12 @@ A small, fast tool for looking into OpenDingux and RetroFW packages, written in 
 - package icons in file managers
 - `opktool`, a command line tool that does all of this without GTK
 
+## Download
+
+Every push to `master` that passes the tests is published as the
+[latest release](https://github.com/szymor/opkview/releases/latest), for 64-bit Linux.
+Older automatic builds are removed.
+
 ## Building
 
 You need a C compiler, Meson, GTK 3, zlib and LZO. liblzma, LZ4 and Zstandard are used when
