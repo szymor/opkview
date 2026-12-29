@@ -31,7 +31,7 @@ All work happens on `master`, one commit per step.
 - [ ] GTK viewer: file tree, previews, extraction, drag and drop, several windows
 - [ ] GTK viewer: compatibility, problems, comparison, editing, library window
 - [ ] Desktop integration: launcher, MIME type, thumbnailer
-- [ ] Automated tests, including damaged and hostile packages
+- [x] Automated tests, including damaged and hostile packages
 - [ ] Remove the Python version, update the readme
 
 ## Bugs of the Python version that must not come back
