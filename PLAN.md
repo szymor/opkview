@@ -20,7 +20,7 @@ All work happens on `master`, one commit per step.
 
 ## Steps
 
-- [ ] Bundle squashfuse
+- [x] Bundle squashfuse
 - [ ] Core: open, list, read and extract packages; `.desktop`, ELF and file type parsing
 - [ ] `opktool`: `info` (text and JSON), `list`, `cat`, `extract`
 - [ ] Validation for packagers: `opktool check`
