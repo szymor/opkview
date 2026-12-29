@@ -1,0 +1,2 @@
+option('gui', type: 'feature', value: 'enabled',
+  description: 'Build the GTK viewer and the thumbnailer, not only opktool')

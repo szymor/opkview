@@ -28,8 +28,8 @@ All work happens on `master`, one commit per step.
 - [x] Comparing two packages: `opktool diff`
 - [x] Metadata editing and repacking: `opktool set`, `opktool pack`
 - [x] Folder scan with search and duplicate detection: `opktool scan`
-- [ ] GTK viewer: file tree, previews, extraction, drag and drop, several windows
-- [ ] GTK viewer: compatibility, problems, comparison, editing, library window
+- [x] GTK viewer: file tree, previews, extraction, drag and drop, several windows
+- [x] GTK viewer: compatibility, problems, comparison, editing, library window
 - [ ] Desktop integration: launcher, MIME type, thumbnailer
 - [x] Automated tests, including damaged and hostile packages
 - [ ] Remove the Python version, update the readme
