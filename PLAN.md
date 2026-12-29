@@ -21,11 +21,11 @@ All work happens on `master`, one commit per step.
 ## Steps
 
 - [x] Bundle squashfuse
-- [ ] Core: open, list, read and extract packages; `.desktop`, ELF and file type parsing
+- [x] Core: open, list, read and extract packages; `.desktop`, ELF and file type parsing
 - [ ] `opktool`: `info` (text and JSON), `list`, `cat`, `extract`
 - [ ] Validation for packagers: `opktool check`
-- [ ] Device compatibility: architecture, float ABI, libc, libraries
-- [ ] Comparing two packages: `opktool diff`
+- [x] Device compatibility: architecture, float ABI, libc, libraries
+- [x] Comparing two packages: `opktool diff`
 - [ ] Metadata editing and repacking: `opktool set`, `opktool pack`
 - [ ] Folder scan with search and duplicate detection: `opktool scan`
 - [ ] GTK viewer: file tree, previews, extraction, drag and drop, several windows
