@@ -1,6 +1,3 @@
-/* For opkview: file names are case-sensitive when cross-compiling on Linux. */
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#define NOMINMAX
-#include <windows.h>
+/* For opkview: the real file is called windows.h, which matters when cross-compiling
+ * on Linux. On Windows this file is found under both names, so skip to the next one. */
+#include_next <windows.h>
